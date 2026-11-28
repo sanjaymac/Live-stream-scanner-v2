@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+tiktok_tools/node_modules/
+tiktok_tools/npm-install.log
+tiktok_tools/node_modules/tiktok-signature/.signer.log
+tiktok_tools/node_modules/tiktok-signature/.chrome-profile/
+monitor_store.json
+.streamlit/secrets.toml
+*.log

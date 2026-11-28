@@ -1,0 +1,5 @@
+streamlit>=1.57
+pandas>=2.2
+pillow>=10.4
+requests>=2.32
+curl-cffi>=0.7
