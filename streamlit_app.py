@@ -64,11 +64,13 @@ REFERERS = {
     "twitch": "https://www.twitch.tv/",
     "youtube": "https://www.youtube.com/",
     "tiktok": "https://www.tiktok.com/",
+    "facebook": "https://www.facebook.com/",
 }
 PLATFORM_NAMES = {"kick": "Kick", "twitch": "Twitch", "youtube": "YouTube",
-                  "tiktok": "TikTok"}
+                  "tiktok": "TikTok", "facebook": "Facebook"}
 PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0000",
-                   "tiktok": "#00f2ea"}
+                   "tiktok": "#00f2ea", "facebook": "#1877f2"}
+BETA_PLATFORMS = {"tiktok", "facebook"}
 CARDS_PER_PAGE = 8
 DEFAULTS = ["kick", "twitch"]
 
@@ -110,7 +112,8 @@ def current_filters() -> LiveFilters:
 
 
 def pname(slug: str) -> str:
-    return PLATFORM_NAMES.get(slug, str(slug).title())
+    name = PLATFORM_NAMES.get(slug, str(slug).title())
+    return f"{name} (beta)" if slug in BETA_PLATFORMS else name
 
 
 def to_slugs(values) -> list[str]:
@@ -833,9 +836,13 @@ if module_now == MODULES[1]:
 
 
 st.title("🔴 Live Sports Search")
-st.caption("One keyword → **Kick** · **Twitch** · **YouTube** · **TikTok** — live "
-           "streams only, with live badges, viewer counts, uptime, inline players "
-           "and export.")
+_names = " · ".join(f"**{PLATFORM_NAMES.get(p, p.title())}**"
+                    for p in ["kick", "twitch", "youtube", "tiktok", "facebook"]
+                    if p in LIVE_PLATFORMS)
+st.caption(f"One keyword → {_names} — live streams only, with live badges, "
+           "viewer counts, uptime, inline players and export. "
+           "**TikTok and Facebook are in beta** — their results may be partial "
+           "or delayed.")
 
 with st.sidebar:
     st.header("Search")
@@ -844,6 +851,19 @@ with st.sidebar:
                                  "champions league, uefa")
     selected = st.multiselect("Live platforms", list(LIVE_PLATFORMS), default=DEFAULTS,
                               format_func=pname)
+    betas = [p for p in ("tiktok", "facebook") if p in LIVE_PLATFORMS]
+    if betas:
+        names = " and ".join(PLATFORM_NAMES[p] for p in betas)
+        reasons = []
+        if "tiktok" in betas:
+            reasons.append("TikTok needs an out-of-India VPN exit (tiktok.com is "
+                           "blocked in India), so it often returns nothing or times out")
+        if "facebook" in betas:
+            reasons.append("Facebook needs the local logged-in browser profile and "
+                           "lists recent videos, not currently-live broadcasts")
+        verb = "is" if len(betas) == 1 else "are"
+        st.caption(f"⚠ {names} {verb} in beta — work in progress. "
+                   + "; ".join(reasons) + ".")
 
     st.markdown("**Filters** — applied to every live row")
     st.number_input("Minimum viewers", min_value=0, value=0, step=10,
