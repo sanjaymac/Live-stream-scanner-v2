@@ -35,6 +35,7 @@ if _bundle.exists() and not (_here / "live_platforms").exists():
         pass
 
 import asyncio
+import base64
 import io
 import json
 import time
@@ -44,6 +45,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image, ImageOps
 
 from live_platforms import LIVE_PLATFORMS
@@ -53,6 +55,7 @@ import copy_ui
 import monitor
 
 st.set_page_config(page_title="Live Sports Search", page_icon="🔴", layout="wide")
+monitor.init()   # resumes a previously running watch before the first render
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -201,6 +204,99 @@ def show_cover(url: str, platform: str):
         )
 
 
+def player_url(platform: str, embed_url: str) -> str:
+    """Muted autoplay URL used by the hover preview; "" = no preview."""
+    if not embed_url:
+        return ""
+    if platform == "youtube":
+        sep = "&" if "?" in embed_url else "?"
+        return f"{embed_url}{sep}autoplay=1&mute=1&playsinline=1&rel=0"
+    if platform == "twitch":
+        url = embed_link(platform, embed_url)
+        parts = urlsplit(url)
+        query = [(k, v) for k, v in parse_qsl(parts.query) if k != "mute"]
+        query += [("muted", "true"), ("autoplay", "true")]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                           urlencode(query), parts.fragment))
+    if platform == "kick":
+        sep = "&" if "?" in embed_url else "?"
+        return f"{embed_url}{sep}autoplay=true&muted=true"
+    return ""   # TikTok has no live player embed
+
+
+HOVER_HTML = """<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+#b{position:relative;width:100%;border-radius:8px;overflow:hidden;background:#000}
+#b img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+</style>
+<div id="b"><img src="data:image/jpeg;base64,__IMG__" alt=""></div>
+<script>
+const box=document.getElementById('b');
+const SRC="__SRC__";
+const ME='h'+Math.random().toString(36).slice(2);
+let timer=null;
+function fit(){const h=Math.ceil(box.getBoundingClientRect().height);
+  if(window.frameElement)window.frameElement.style.height=h+'px';}
+/* Chrome refuses muted autoplay to iframes whose creator document is a
+   sandboxed component.  Install a tiny player builder in the app page
+   itself, so the iframe is created from the page's own context. */
+function page(){try{const w=window.parent;
+  if(!w.__hoverPlay){
+    const s=w.document.createElement('script');
+    /* Twitch keeps the player black below 320px wide, so the overlay
+       grows to 320x180 and clamps itself inside the viewport. */
+    s.textContent='(function(){var f=null,o=null;'+
+      'window.__hoverPlay=function(src,r,who){if(f){f.remove();f=null;}'+
+      'var cw=Math.max(r[2],320),ch=Math.max(Math.round(cw*9/16),Math.round(r[3]));'+
+      'var cx=r[0]+r[2]/2,cy=r[1]+r[3]/2;'+
+      'var l=Math.min(Math.max(cx-cw/2,8),Math.max(window.innerWidth-cw-8,8));'+
+      'var t=Math.min(Math.max(cy-ch/2,8),Math.max(window.innerHeight-ch-8,8));'+
+      'var x=document.createElement("iframe");x.src=src;'+
+      'x.allow="autoplay; encrypted-media; picture-in-picture";'+
+      'x.allowFullscreen=true;'+
+      'x.style.cssText="position:fixed;border:0;background:#000;"+'+
+      '"border-radius:8px;z-index:2147483000;left:"+l+"px;top:"+t+'+
+      '"px;width:"+cw+"px;height:"+ch+"px";'+
+      'o=who;f=x;document.body.appendChild(x);'+
+      'x.addEventListener("mouseleave",function(){window.__hoverStop(who);});};'+
+      'window.__hoverStop=function(who){if(f&&o===who){f.remove();f=null;o=null;}};'+
+      'window.__hoverOwner=function(){return o;};'+
+      'window.addEventListener("scroll",function(){if(f){f.remove();f=null;o=null;}},'+
+      '{passive:true});})();';
+    w.document.head.appendChild(s);}
+  return w;}catch(e){return null;}}
+function start(){if(timer)return;
+  timer=setTimeout(function(){timer=null;
+    const w=page();if(!w||!w.__hoverPlay)return;
+    const el=window.frameElement;if(!el)return;
+    const r=el.getBoundingClientRect();
+    try{w.__hoverPlay(SRC,[r.left,r.top,r.width,r.height],ME);}catch(e){}
+    fit();},120);}
+box.addEventListener('mouseenter',start);
+box.addEventListener('mouseleave',function(){
+  if(timer){clearTimeout(timer);timer=null;}});
+addEventListener('resize',fit);fit();
+setInterval(function(){
+  if(!window.frameElement||!window.frameElement.isConnected){
+    try{window.parent.__hoverStop(ME);}catch(e){}}},1000);
+</script>"""
+
+
+def hover_cover(r) -> None:
+    """Thumbnail that plays the live stream muted while the cursor is on it."""
+    if not st.session_state.get("hover_preview", True):
+        show_cover(r["thumbnail"], r["platform"])
+        return
+    src = player_url(r["platform"], r.get("embed_url", ""))
+    data = cover(r["thumbnail"], r["platform"])
+    if not src or not data:
+        show_cover(r["thumbnail"], r["platform"])
+        return
+    html = (HOVER_HTML.replace("__IMG__", base64.b64encode(data).decode("ascii"))
+            .replace("__SRC__", src))
+    components.html(html, height=170)
+
+
 async def run_search(keyword, limit, selected, on_update, filters):
     tasks = {}
     for name in selected:
@@ -340,7 +436,7 @@ def gallery(df: pd.DataFrame) -> None:
         cols = st.columns(4)
         for col, (_, r) in zip(cols, chunk.iloc[i:i + 4].iterrows()):
             with col:
-                show_cover(r["thumbnail"], r["platform"])
+                hover_cover(r)
                 st.markdown(badge_html(r["platform"]), unsafe_allow_html=True)
                 st.markdown(f"**{r['title'][:55]}{'…' if len(r['title']) > 55 else ''}**")
                 st.caption(f"👤 {r['author'] or '—'}\n\n"
@@ -453,6 +549,13 @@ def mon_time(ts) -> str:
         return "—"
 
 
+def mon_iso(ts) -> str:
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(int(ts)))
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
 def mon_age(ts, now=None) -> str:
     if not ts:
         return "—"
@@ -477,27 +580,28 @@ def mon_badge(platform: str, is_new: bool) -> str:
 @st.fragment(run_every="2s")
 def monitor_ticker() -> None:
     """Cheap live status line; reruns the whole page when a sweep lands."""
-    snap = monitor.snapshot()
-    if snap["version"] != st.session_state.get("_mon_version"):
-        st.session_state["_mon_version"] = snap["version"]
+    stat = monitor.status()
+    if stat["version"] != st.session_state.get("_mon_version"):
+        st.session_state["_mon_version"] = stat["version"]
         st.rerun(scope="app")
-    cycle = snap.get("cycle") or {}
-    if not monitor.running():
+    if not stat["running"]:
         st.caption("⏹ Monitoring stopped — records are kept on disk.")
         return
-    if cycle.get("phase") == "searching":
-        st.caption(f"⏳ Sweeping — {cycle.get('done', 0)}/{cycle.get('sources', 0)} "
-                   f"sources done · {cycle.get('found', 0)} live streams so far…")
+    if stat["beat"] and time.time() - stat["beat"] > 90:
+        st.warning("⚠️ Worker has not reported for over 90s — check monitor.log.")
+    if stat["phase"] == "searching":
+        st.caption(f"⏳ Sweeping — {stat['done']}/{stat['sources']} "
+                   f"sources done · {stat['found']} live streams so far…")
         return
     interval = max(10, int(st.session_state.get(MON_INTERVAL_KEY, 30) or 30))
-    wait = max(0, interval - (time.time() - (snap.get("last_run") or 0)))
-    st.caption(f"🔁 Sweep {snap['runs']} done {mon_time(snap.get('last_run'))} in "
-               f"{snap.get('last_duration', 0)}s · {len(snap['new_keys'])} new · "
+    wait = max(0, interval - (time.time() - (stat.get("last_run") or 0)))
+    st.caption(f"🔁 Sweep {stat['runs']} done {mon_time(stat.get('last_run'))} in "
+               f"{stat.get('last_duration', 0)}s · {stat['new']} new · "
                f"next in ~{int(wait)}s")
 
 
 def mon_feed_card(r: dict, is_new: bool) -> None:
-    show_cover(r["thumbnail"], r["platform"])
+    hover_cover(r)
     st.markdown(mon_badge(r["platform"], is_new), unsafe_allow_html=True)
     st.markdown(f"**{r['title'][:55]}{'…' if len(r['title']) > 55 else ''}**")
     st.caption(f"👤 {r['author'] or '—'} · 👀 {num(r['viewers']):,}\n\n"
@@ -693,8 +797,9 @@ def monitor_page() -> None:
         "status": r["status"], "online": "yes" if r.get("online") else "no",
         "viewers": r["viewers"],
         "keywords": ", ".join(r["keywords"]),
-        "first_seen": mon_time(r["first_seen"]),
-        "last_seen": mon_time(r.get("last_seen")),
+        "first_seen": mon_iso(r["first_seen"]),
+        "last_seen": mon_iso(r.get("last_seen")),
+        "offline_reason": r.get("offline_reason", ""),
         "url": r["url"],
     } for r in sorted(records, key=lambda r: r["first_seen"], reverse=True)]
     table = pd.DataFrame(all_rows)
@@ -714,10 +819,13 @@ def monitor_page() -> None:
 
 
 module_now = st.sidebar.radio("Module", MODULES, key="module")
+st.sidebar.toggle("Hover preview", value=True, key="hover_preview",
+                  help="Play a muted live preview while the cursor rests on a "
+                       "thumbnail (YouTube, Kick, Twitch).")
 if module_now != MODULES[1] and monitor.running():
-    mon_snap = monitor.snapshot()
+    mon_stat = monitor.status()
     st.sidebar.caption(f"📡 Monitoring runs in the background — sweep "
-                       f"{mon_snap['runs']} at {mon_time(mon_snap.get('last_run'))}")
+                       f"{mon_stat['runs']} at {mon_time(mon_stat.get('last_run'))}")
 if module_now == MODULES[1]:
     monitor_page()
     st.stop()
