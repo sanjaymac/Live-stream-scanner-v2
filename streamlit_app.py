@@ -282,65 +282,11 @@ setInterval(function(){
 </script>"""
 
 
-HOVER_HTML_TIKTOK = """<style>
-html,body{margin:0;padding:0;background:transparent;overflow:hidden}
-#b{position:relative;width:100%;border-radius:8px;overflow:hidden;background:#000}
-#b img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
-#b video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
-opacity:0;transition:opacity .25s}
-#b video.on{opacity:1}
-</style>
-<div id="b"><img src="data:image/jpeg;base64,__IMG__" alt="">
-<video muted autoplay playsinline></video></div>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script>
-(function(){
-  const box=document.getElementById('b'),vid=box.querySelector('video');
-  const SRC="__HLS__";
-  let hls=null,live=false;
-  function fit(){const h=Math.ceil(box.getBoundingClientRect().height);
-    if(window.frameElement)window.frameElement.style.height=h+'px';}
-  function play(){
-    if(live)return;
-    if(window.Hls&&Hls.isSupported()){
-      hls=new Hls({capLevelToPlayerSize:true,liveSyncDurationCount:2});
-      hls.on(Hls.Events.ERROR,function(e,d){
-        if(d&&d.fatal){stop();box.dataset.failed='1';}});
-      hls.loadSource(SRC);hls.attachMedia(vid);
-    }else if(vid.canPlayType('application/vnd.apple.mpegurl')){
-      vid.src=SRC;
-    }else{return;}
-    live=true;
-    const p=vid.play();if(p&&p.catch)p.catch(function(){});
-    vid.addEventListener('playing',function(){vid.classList.add('on');},{once:true});
-  }
-  function stop(){live=false;
-    if(hls){try{hls.destroy();}catch(e){}hls=null;}
-    vid.classList.remove('on');vid.pause();
-    vid.removeAttribute('src');try{vid.load();}catch(e){}}
-  box.addEventListener('mouseenter',function(){if(!box.dataset.failed)play();});
-  box.addEventListener('mouseleave',stop);
-  addEventListener('resize',fit);fit();
-  setInterval(function(){if(!window.frameElement||!window.frameElement.isConnected)stop();},1000);
-})();
-</script>"""
-
 
 def hover_cover(r) -> None:
     """Thumbnail that plays the live stream muted while the cursor is on it."""
     if not st.session_state.get("hover_preview", True):
         show_cover(r["thumbnail"], r["platform"])
-        return
-    if r["platform"] == "tiktok":
-        hls = str(r.get("hls") or "")
-        data = cover(r["thumbnail"], r["platform"]) if hls else None
-        if hls and data:
-            html = (HOVER_HTML_TIKTOK
-                    .replace("__IMG__", base64.b64encode(data).decode("ascii"))
-                    .replace("__HLS__", hls))
-            components.html(html, height=170)
-        else:
-            show_cover(r["thumbnail"], r["platform"])
         return
     src = player_url(r["platform"], r.get("embed_url", ""))
     data = cover(r["thumbnail"], r["platform"])
@@ -403,7 +349,6 @@ def build_frame(rows) -> pd.DataFrame:
         "url": s.url,
         "thumbnail": s.thumbnail,
         "embed_url": s.embed_url,
-        "hls": s.extra.get("hls", "") or "",
     } for s in rows]).drop_duplicates(subset=["key"])
 
     df["rank"] = df.groupby("platform", sort=False).cumcount()
@@ -877,7 +822,7 @@ def monitor_page() -> None:
 module_now = st.sidebar.radio("Module", MODULES, key="module")
 st.sidebar.toggle("Hover preview", value=True, key="hover_preview",
                   help="Play a muted live preview while the cursor rests on a "
-                       "thumbnail (YouTube, Kick, Twitch, TikTok).")
+                       "thumbnail (YouTube, Kick, Twitch).")
 if module_now != MODULES[1] and monitor.running():
     mon_stat = monitor.status()
     st.sidebar.caption(f"📡 Monitoring runs in the background — sweep "
