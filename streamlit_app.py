@@ -45,7 +45,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import pandas as pd
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 from PIL import Image, ImageOps
 
 from live_platforms import LIVE_PLATFORMS
@@ -71,7 +70,68 @@ PLATFORM_NAMES = {"kick": "Kick", "twitch": "Twitch", "youtube": "YouTube",
 PLATFORM_COLORS = {"kick": "#53fc18", "twitch": "#9146ff", "youtube": "#ff0000",
                    "tiktok": "#00f2ea", "facebook": "#1877f2"}
 BETA_PLATFORMS = {"tiktok", "facebook"}
-CARDS_PER_PAGE = 8
+CARDS_PER_PAGE = 12
+PAGE_SIZES = (8, 12, 16, 20)
+CARDS_KEY = "cards_per_page"
+
+# Instagram-style lazy loading.  The grid renders only the first N cards; a
+# 1px sentinel below the last row watches its own position in the app viewport
+# and clicks the real "Load more" button once it scrolls into view.  The button
+# stays on screen as a fallback for browsers that block parent-frame access.
+AUTOLOAD_JS = """
+<script>
+(() => {
+  const LABEL = __LABEL__;
+  const app = window.parent;
+  const state = app.__lazyScroll || (app.__lazyScroll = {last: 0});
+  let visible = false;
+  let since = 0;
+  let armed = false;
+
+  function findButton() {
+    try {
+      const buttons = app.document.querySelectorAll("button");
+      for (const b of buttons) {
+        const text = (b.innerText || b.textContent || "").trim();
+        if (text.includes(LABEL) && !b.disabled) return b;
+      }
+    } catch (err) {}
+    return null;
+  }
+
+  try {
+    app.addEventListener("scroll", () => { armed = true; }, true);
+  } catch (err) {}
+
+  let el = null;
+  try { el = window.frameElement; } catch (err) {}
+  try {
+    if (el && app.IntersectionObserver) {
+      const io = new app.IntersectionObserver((entries) => {
+        for (const e of entries) {
+          const on = e.isIntersecting && e.intersectionRect.height > 0;
+          if (on && !visible) { visible = true; since = Date.now(); }
+          if (!on) visible = false;
+        }
+      }, { rootMargin: "0px 0px -50px 0px" });
+      io.observe(el);
+    }
+  } catch (err) {}
+
+  setInterval(() => {
+    if (!el || !el.isConnected || !visible || !armed) return;
+    const now = Date.now();
+    if (now - since < 350 || now - state.last < 1500) return;
+    const btn = findButton();
+    if (!btn) return;
+    armed = false;
+    state.last = now;
+    btn.click();
+  }, 300);
+})();
+</script>
+"""
+
 DEFAULTS = ["kick", "twitch"]
 
 AGE_WINDOWS = {
@@ -87,7 +147,7 @@ SORTS = {
     "Recently started": "newest",
     "Longest running": "oldest",
 }
-RESULT_KEYS = ("play_key", "page", "pick")
+RESULT_KEYS = ("play_key", "gallery_visible", "pick")
 MODULES = ["🔍 Search", "📡 Monitoring"]
 MON_KEYWORDS_KEY = "mon_keywords"
 MON_PLATFORMS_KEY = "mon_platforms"
@@ -114,6 +174,67 @@ def current_filters() -> LiveFilters:
 def pname(slug: str) -> str:
     name = PLATFORM_NAMES.get(slug, str(slug).title())
     return f"{name} (beta)" if slug in BETA_PLATFORMS else name
+
+
+def cards_per_page() -> int:
+    """Grid page size from the sidebar (4-column grid, so multiples of 4)."""
+    try:
+        value = int(st.session_state.get(CARDS_KEY, CARDS_PER_PAGE))
+    except (TypeError, ValueError):
+        return CARDS_PER_PAGE
+    return value if value in PAGE_SIZES else CARDS_PER_PAGE
+
+
+def scroll_count(key: str, sig, total: int) -> int:
+    """How many cards to render.
+
+    ``sig`` fingerprints the current result set: when it changes (new search,
+    new filter, new sort, different chunk size) the list starts over at one
+    page, exactly like opening an Instagram profile.  Otherwise the count is
+    kept between reruns, so scrolling can keep appending.
+    """
+    per = cards_per_page()
+    box = st.session_state.get(key)
+    if not isinstance(box, dict) or box.get("sig") != sig:
+        box = {"sig": sig, "n": per}
+    n = int(box.get("n") or per)
+    n = min(max(n, per), total) if total else 0
+    box["n"] = n
+    st.session_state[key] = box
+    return n
+
+
+def grow_count(key: str, total: int) -> None:
+    """Append one more page to the visible slice."""
+    per = cards_per_page()
+    box = st.session_state.get(key) or {}
+    box["n"] = min(int(box.get("n") or per) + per, total)
+    st.session_state[key] = box
+
+
+def autoload(button_text: str, nonce: str) -> None:
+    """1px sentinel that clicks the matching button when it scrolls into view."""
+    html = AUTOLOAD_JS.replace("__LABEL__", json.dumps(button_text))
+    st.iframe(html.replace("<script>", f"<script>/*{nonce}*/"), height=1)
+
+
+def more_footer(key: str, total: int, shown: int, label: str,
+                noun: str) -> None:
+    """'Showing X of Y' line plus the load-more button and scroll sentinel."""
+    per = cards_per_page()
+    rest = total - shown
+    st.markdown(
+        f"<div style='text-align:center;padding:4px 0 6px;font-size:14px;'>"
+        f"Showing <b>{shown}</b> of {total} {noun}"
+        + (" · scroll for more" if rest > 0 else "") + "</div>",
+        unsafe_allow_html=True)
+    if rest <= 0:
+        return
+    if st.button(f"⬇ {label} ({min(per, rest)} more)",
+                 key=f"{key}_more", width="stretch"):
+        grow_count(key, total)
+        st.rerun()
+    autoload(label, nonce=f"{key}-{shown}")
 
 
 def to_slugs(values) -> list[str]:
@@ -298,7 +419,7 @@ def hover_cover(r) -> None:
         return
     html = (HOVER_HTML.replace("__IMG__", base64.b64encode(data).decode("ascii"))
             .replace("__SRC__", src))
-    components.html(html, height=170)
+    st.iframe(html, height=170)
 
 
 async def run_search(keyword, limit, selected, on_update, filters):
@@ -410,30 +531,12 @@ def player_panel(df: pd.DataFrame) -> None:
 
 
 def gallery(df: pd.DataFrame) -> None:
-    pages = max(1, -(-len(df) // CARDS_PER_PAGE))
-    page = max(1, min(int(st.session_state.get("page", 1) or 1), pages))
-    st.session_state["page"] = page
+    total = len(df)
+    sig = (st.session_state.get("search_seq", 0), cards_per_page(), total,
+           df["key"].iloc[0] if total else "")
+    shown = scroll_count("gallery_visible", sig, total)
 
-    def nav(suffix: str) -> None:
-        left, mid, right = st.columns([1, 3, 1])
-        if left.button("◀ Prev", key=f"prev_page{suffix}", width="stretch",
-                       disabled=page <= 1):
-            st.session_state["page"] = page - 1
-            st.rerun()
-        mid.markdown(
-            f"<div style='text-align:center;padding-top:7px;font-size:14px;'>"
-            f"Page <b>{page}</b> of {pages} · "
-            f"{min(CARDS_PER_PAGE, len(df) - (page - 1) * CARDS_PER_PAGE)} "
-            f"of {len(df)} live streams</div>", unsafe_allow_html=True)
-        if right.button("Next ▶", key=f"next_page{suffix}", width="stretch",
-                        disabled=page >= pages):
-            st.session_state["page"] = page + 1
-            st.rerun()
-
-    nav("")
-
-    start = (page - 1) * CARDS_PER_PAGE
-    chunk = df.iloc[start:start + CARDS_PER_PAGE]
+    chunk = df.iloc[:shown]
     prefetch_covers(chunk)
 
     for i in range(0, len(chunk), 4):
@@ -465,8 +568,8 @@ def gallery(df: pd.DataFrame) -> None:
                     unsafe_allow_html=True,
                 )
 
-    if pages > 1:
-        nav("_bottom")
+    more_footer("gallery_visible", total, shown, "Load more streams",
+                "live streams")
 
 
 def platforms_key() -> str:
@@ -624,31 +727,19 @@ def mon_feed_card(r: dict, is_new: bool) -> None:
 
 
 def mon_feed(feed: list[dict], new_keys: set[str]) -> None:
-    per = CARDS_PER_PAGE
-    pages = max(1, -(-len(feed) // per))
-    page = max(1, min(int(st.session_state.get("mon_page", 1) or 1), pages))
-    st.session_state["mon_page"] = page
+    total = len(feed)
+    shown = scroll_count("mon_visible", ("mon", cards_per_page()), total)
 
-    left, mid, right = st.columns([1, 3, 1])
-    if left.button("◀ Prev", key="mon_prev", width="stretch", disabled=page <= 1):
-        st.session_state["mon_page"] = page - 1
-        st.rerun()
-    mid.markdown(
-        f"<div style='text-align:center;padding-top:7px;font-size:14px;'>"
-        f"Page <b>{page}</b> of {pages} · {len(feed)} untriaged online · "
-        f"newest first</div>", unsafe_allow_html=True)
-    if right.button("Next ▶", key="mon_next", width="stretch", disabled=page >= pages):
-        st.session_state["mon_page"] = page + 1
-        st.rerun()
-
-    start = (page - 1) * per
-    chunk = feed[start:start + per]
+    chunk = feed[:shown]
     prefetch_covers(pd.DataFrame(chunk))
     for i in range(0, len(chunk), 4):
         cols = st.columns(4)
         for col, r in zip(cols, chunk[i:i + 4]):
             with col:
                 mon_feed_card(r, r["key"] in new_keys)
+
+    more_footer("mon_visible", total, shown, "Load more feed",
+                "untriaged online · newest first")
 
 
 def mon_review_row(r: dict) -> None:
@@ -823,6 +914,12 @@ def monitor_page() -> None:
 
 
 module_now = st.sidebar.radio("Module", MODULES, key="module")
+st.sidebar.selectbox(
+    "Cards per load", PAGE_SIZES, index=PAGE_SIZES.index(CARDS_PER_PAGE),
+    key=CARDS_KEY,
+    help="How many more cards appear each time you scroll to the bottom "
+         "(4-column grid, so rows × 4). 12–16 is a good balance; 20+ renders "
+         "more slowly, especially on Streamlit Cloud.")
 st.sidebar.toggle("Hover preview", value=True, key="hover_preview",
                   help="Play a muted live preview while the cursor rests on a "
                        "thumbnail (YouTube, Kick, Twitch).")
