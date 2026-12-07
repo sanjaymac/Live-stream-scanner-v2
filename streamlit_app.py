@@ -873,17 +873,16 @@ with st.sidebar:
     st.text_input("Category contains", key="q_category",
                   placeholder="e.g. football, sports")
     st.selectbox("Sort by", list(SORTS), key="q_sort")
-    st.caption("Live search only: every row must itself contain the keyword (title, "
-               "channel or category) — Kick relevance is loose, Twitch categories are "
-               "broad. Kick's public search returns at most 10 live streams per word, "
-               "so its live channels are resolved individually; Twitch expands the "
-               "matched categories and keeps their top streams. YouTube uses the "
-               "web client's live-now filter and follows result pages. TikTok uses "
-               "its signed web search through a local signer, so it needs a working "
+    st.caption("Live search only. Kick's public search returns at most 10 live "
+               "streams per word, so its live channels are resolved individually; "
+               "Twitch expands the matched categories and keeps their top streams. "
+               "YouTube follows every live result page (up to ~100) and ranks "
+               "keyword hits first without discarding the rest. TikTok uses its "
+               "signed web search through a local signer, so it needs a working "
                "VPN/proxy exit (tiktok.com is blocked in India). Filters and "
                "sort run client-side, so they are exact.")
 
-    limit = st.slider("Results per platform", 10, 120, 60, step=10)
+    limit = st.slider("Results per platform", 10, 200, 100, step=10)
     run = st.button("🔍 Search live", type="primary", width="stretch",
                     on_click=prepare_new_search)
 
